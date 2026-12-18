@@ -943,11 +943,14 @@ dialog h2 {
 dialog .sectionHead {
   margin-bottom: 24px;
 }
+.auth form,
+.auth label,
 dialog form,
 dialog label {
   display: grid;
   gap: 18px;
 }
+.auth label,
 dialog label {
   font-size: 13px;
   font-weight: 500;
@@ -955,6 +958,7 @@ dialog label {
   min-width: 0;
   flex: 1;
 }
+.auth input,
 dialog input,
 dialog select,
 .amountInput {
@@ -1446,4 +1450,89 @@ dialog select,
   .legend button {
     font-size: 11px;
   }
+}
+
+.auth {
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+.auth .panel {
+  width: min(100%, 410px);
+  padding: clamp(22px, 5vw, 36px);
+  display: grid;
+  gap: 21px;
+}
+.auth .brand {
+  margin: 0 0 8px;
+}
+.authLinks,
+.share {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.authLinks button:hover,
+.demoLink:hover {
+  text-decoration: underline;
+}
+.demoLink {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+  color: var(--sub);
+}
+.auth p[role="status"],
+.hint,
+.share {
+  color: var(--sub);
+  overflow-wrap: anywhere;
+}
+.hint {
+  margin-bottom: 14px;
+}
+.share {
+  justify-content: center;
+  cursor: pointer;
+}
+.share input {
+  accent-color: var(--accent);
+}
+.details {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  margin: 24px 0;
+}
+.details dt {
+  color: var(--sub);
+}
+.details dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+button:disabled {
+  cursor: default;
+}
+button.primary:disabled {
+  opacity: 0.65;
+}
+.rows > button:disabled:hover {
+  background: transparent;
+  color: inherit;
+}
+.profile span:nth-child(2) {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.avatar {
+  flex-shrink: 0;
+}
+.rows h2 {
+  overflow-wrap: anywhere;
 }

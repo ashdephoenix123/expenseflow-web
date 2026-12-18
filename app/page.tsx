@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { Session } from "./session";
+import { api, message, postExpense, type Account, type LiveData } from "./api";
 import { Icon } from "./icons";
 import { CategoryChart, Summary, TrendChart } from "./charts";
 import {
@@ -15,6 +17,7 @@ import {
 import {
   dateKey,
   demoLedger,
+  defaultCategories,
   daysIn,
   shiftMonth,
   total,
@@ -49,7 +52,6 @@ function currentPage(): Page {
   const view = new URLSearchParams(window.location.search).get("view");
   return pages.find((name) => viewId(name) === view) ?? "Overview";
 }
-const storageKey = "expenseflow-web-demo-1";
 
 const subscribe = () => () => {};
 export default function Home() {
@@ -59,53 +61,81 @@ export default function Home() {
     () => false,
   );
   return mounted ? (
-    <Prototype />
+    <Session>{(data, exit) => <Workspace data={data} exit={exit} />}</Session>
   ) : (
     <div className="loading" aria-label="Loading ExpenseFlow" />
   );
 }
 
-function Prototype() {
+function Workspace({
+  data,
+  exit,
+}: {
+  data: LiveData | null;
+  exit: () => void;
+}) {
   const [today] = useState(() => dateKey(new Date()));
+  const storageKey = data
+    ? "expenseflow-preferences-" + data.profile.id
+    : "expenseflow-web-demo-1";
   const [initial] = useState(() => {
+    let saved;
+    let issue = false;
     try {
-      const saved = localStorage.getItem(storageKey);
-      return {
-        ledger: saved ? (JSON.parse(saved) as Ledger) : demoLedger(today),
-        issue: false,
-      };
+      saved = JSON.parse(localStorage.getItem(storageKey) || "null");
     } catch {
-      return { ledger: demoLedger(today), issue: true };
+      issue = true;
     }
+    const ledger: Ledger = data
+      ? {
+          accounts: data.accounts.map((a) => a.name),
+          expenses: data.expenses,
+          categories: [
+            ...new Set<string>([
+              ...(saved?.categories ?? defaultCategories),
+              ...data.expenses.map((e) => e.category),
+            ]),
+          ],
+          budgets: saved?.budgets ?? {},
+          theme: saved?.theme ?? "System",
+        }
+      : (saved ?? demoLedger(today));
+    return { ledger, issue };
   });
   const [ledger, setLedger] = useState(initial.ledger);
+  const [sources, setSources] = useState<Account[]>(data?.accounts ?? []);
   const [issue, setIssue] = useState(initial.issue);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState("");
+  const displayName = data?.profile.name || data?.profile.email || "Demo";
+  const primary = data
+    ? sources.find((a) => a.is_primary)?.name
+    : ledger.accounts[0];
+  async function signOut() {
+    setSigningOut(true);
+    try {
+      if (data) await api("auth/logout", {});
+      exit();
+    } catch (err) {
+      setSignOutError(message(err));
+      setSigningOut(false);
+    }
+  }
+
   function update(next: Ledger) {
     setLedger(next);
+    const { budgets, categories, theme } = next;
     try {
-      localStorage.setItem(storageKey, JSON.stringify(next));
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify(data ? { budgets, categories, theme } : next),
+      );
       setIssue(false);
     } catch {
       setIssue(true);
     }
   }
 
-  return (
-    <Workspace ledger={ledger} update={update} today={today} issue={issue} />
-  );
-}
-
-function Workspace({
-  ledger,
-  update,
-  today,
-  issue,
-}: {
-  ledger: Ledger;
-  update: (next: Ledger) => void;
-  today: string;
-  issue: boolean;
-}) {
   const [page, setPage] = useState<Page>(currentPage);
   const [month, setMonth] = useState(today.slice(0, 7));
   const [account, setAccount] = useState("");
@@ -189,18 +219,40 @@ function Workspace({
       category: category || categories[0],
       date: !inLedger || today.startsWith(month) ? today : month + "-01",
       amount: 0,
-      account: account || accounts[0],
+      account: account || primary || accounts[0] || "",
       note: "",
       reminder: page === "Reminders",
     });
   }
-  function save(item: Expense) {
-    const id = item.id || crypto.getRandomValues(new Uint32Array(4)).join("-");
+  async function createAccount(name: string) {
+    const created = await api<Account>("accounts", { name });
+    setSources((prev) => [...prev, created]);
+    // Keep this successful write even if the following expense request fails.
+    setLedger((prev) => ({
+      ...prev,
+      accounts: [...prev.accounts, created.name],
+    }));
+    return created;
+  }
+
+  async function save(item: Expense) {
+    let saved: Expense;
+    if (data) {
+      const source =
+        sources.find((a) => a.name === item.account) ??
+        (await createAccount(item.account));
+      saved = await postExpense(item, source);
+    } else {
+      saved = {
+        ...item,
+        id: item.id || crypto.getRandomValues(new Uint32Array(4)).join("-"),
+      };
+    }
     update({
       ...ledger,
-      expenses: [{ ...item, id }, ...expenses.filter((e) => e.id !== id)],
-      categories: Array.from(new Set([...categories, item.category])),
-      accounts: Array.from(new Set([...accounts, item.account])),
+      expenses: [saved, ...expenses.filter((e) => e.id !== saved.id)],
+      categories: Array.from(new Set([...categories, saved.category])),
+      accounts: Array.from(new Set([...accounts, saved.account])),
     });
     setEntry(null);
     setMonth(item.date.slice(0, 7));
@@ -263,9 +315,12 @@ function Workspace({
         <div className="sidebarBottom">
           {menu("Settings")}
           <button className="profile" onClick={() => go("Settings")}>
-            <span className="avatar">AK</span>
+            <span className="avatar">
+              {displayName.slice(0, 2).toUpperCase()}
+            </span>
             <span>
-              Akash<small>Personal account</small>
+              {displayName}
+              <small>{data ? "Personal account" : "Local demo"}</small>
             </span>
             <Icon name="unfold-more-horizontal" size={16} />
           </button>
@@ -318,7 +373,10 @@ function Workspace({
         </header>
         {issue && (
           <p role="alert">
-            Browser storage unavailable. Changes may be lost on reload.
+            Browser storage unavailable.{" "}
+            {data
+              ? "Preferences may be lost on reload."
+              : "Demo changes may be lost on reload."}
           </p>
         )}
         {(page === "Overview" || page === "Analytics") && (
@@ -460,21 +518,36 @@ function Workspace({
         {(page === "Accounts" || page === "Categories") && (
           <section className="panel rows">
             <h2>Manage {group}</h2>
+            {data && (
+              <p className="hint">
+                {group === "accounts"
+                  ? accounts.length
+                    ? "The first account you add is primary. Accounts are read-only once created."
+                    : "Add your first account to start tracking expenses."
+                  : "Category choices are saved in this browser. Categories used on expenses are read-only."}
+              </p>
+            )}
             {ledger[group].map((name) => (
-              <button key={name} onClick={() => setManage(name)}>
+              <button
+                key={name}
+                disabled={!!data && group === "accounts"}
+                onClick={() => setManage(name)}
+              >
                 {group === "accounts" ? (
                   <Icon
-                    name={accounts[0] === name ? "star" : "bank-outline"}
+                    name={primary === name ? "star" : "bank-outline"}
                     size={20}
                   />
                 ) : (
                   <Icon name="tag-outline" size={20} />
                 )}
                 <span>{name}</span>
-                {group === "accounts" && accounts[0] === name && (
+                {group === "accounts" && primary === name && (
                   <small>Primary</small>
                 )}
-                <Icon name="chevron-right" size={17} />
+                {(!data || group !== "accounts") && (
+                  <Icon name="chevron-right" size={17} />
+                )}
               </button>
             ))}
           </section>
@@ -482,6 +555,9 @@ function Workspace({
         {page === "Ask AI" && (
           <Advisor
             key={month + account + budget}
+            live={!!data}
+            month={month}
+            account={account}
             items={current}
             budget={budget}
             monthlyTotal={monthlyTotal}
@@ -489,7 +565,8 @@ function Workspace({
         )}
         {page === "Settings" && (
           <section className="panel rows">
-            <h2>Personal account</h2>
+            <h2>{data ? displayName : "Local demo"}</h2>
+            {data && <p className="hint">{data.profile.email}</p>}
             <div className="appearance">
               <Icon name="palette-outline" size={20} /> Appearance
               <div className="themeSwitch" role="group" aria-label="Appearance">
@@ -522,20 +599,35 @@ function Workspace({
                 <Icon name="chevron-right" size={17} />
               </button>
             ))}
-            <button className="delete" onClick={() => setReset(true)}>
-              <Icon name="delete-forever" size={20} />
-              Reset demo data
-              <Icon name="chevron-right" size={17} />
+            <button onClick={signOut} disabled={signingOut}>
+              <Icon name="arrow-right" size={20} />
+              {data ? "Sign out" : "Exit demo"}
             </button>
-            <p>
-              ExpenseFlow prototype · Changes are stored only in this browser.
-              Reminders are displayed in the app.
-            </p>
+            {signOutError && <p role="alert">{signOutError}</p>}
+            {data ? (
+              <p className="hint">
+                Budgets, category choices and appearance are saved in this
+                browser. Reminder flags are saved with expenses.
+              </p>
+            ) : (
+              <>
+                <button className="delete" onClick={() => setReset(true)}>
+                  <Icon name="delete-forever" size={20} />
+                  Reset demo data
+                  <Icon name="chevron-right" size={17} />
+                </button>
+                <p>
+                  Local demo · Changes are stored only in this browser.
+                  Reminders are displayed in the app.
+                </p>
+              </>
+            )}
           </section>
         )}
       </main>
       {entry && (
         <ExpenseForm
+          live={!!data}
           item={entry}
           ledger={ledger}
           save={save}
@@ -567,7 +659,7 @@ function Workspace({
             }}
           >
             <label>
-              Budget across all accounts (INR)
+              Budget across all accounts (INR){data && " · This browser only"}
               <input
                 autoFocus
                 required
@@ -585,19 +677,22 @@ function Workspace({
       )}
       {manage !== null && (
         <ManageForm
+          live={!!data}
           group={group}
           ledger={ledger}
           name={manage}
           close={() => setManage(null)}
-          change={(next) => {
-            update(next);
+          change={async (next) => {
+            if (data && group === "accounts") {
+              await createAccount(next.accounts[next.accounts.length - 1]);
+            } else update(next);
             setManage(null);
             setAccount("");
             setToast("Changes saved");
           }}
         />
       )}
-      {reset && (
+      {!data && reset && (
         <Dialog title="Reset demo data?" close={() => setReset(false)}>
           <p>
             This will replace all your local changes with the original sample

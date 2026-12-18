@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, type ReactNode } from "react";
+import { api, message } from "./api";
 import {
   Icon,
   entryIcon,
@@ -35,7 +36,10 @@ export function Dialog({
   return (
     <dialog
       ref={ref}
-      onCancel={close}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
       aria-label={title}
       onClick={(e) => {
         if (e.target === ref.current) close();
@@ -227,15 +231,17 @@ export function ExpenseList({
 }
 
 export function ExpenseForm({
+  live,
   item,
   ledger,
   save,
   remove,
   close,
 }: {
+  live: boolean;
   item: Expense;
   ledger: Ledger;
-  save: (item: Expense) => void;
+  save: (item: Expense) => Promise<void>;
   remove: () => void;
   close: () => void;
 }) {
@@ -243,6 +249,26 @@ export function ExpenseForm({
   const [category, setCategory] = useState(item.category);
   const [account, setAccount] = useState(item.account);
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (live && item.id)
+    return (
+      <Dialog title="Expense details" close={close}>
+        <h2>{money(item.amount)}</h2>
+        <dl className="details">
+          <dt>Description</dt>
+          <dd>{item.note || "—"}</dd>
+          <dt>Category</dt>
+          <dd>{item.category}</dd>
+          <dt>Account</dt>
+          <dd>{item.account}</dd>
+          <dt>Posting date</dt>
+          <dd>{item.date}</dd>
+          <dt>Reminder</dt>
+          <dd>{item.reminder ? "Yes" : "No"}</dd>
+        </dl>
+        <p className="hint">Saved expenses are read-only.</p>
+      </Dialog>
+    );
   if (confirm)
     return (
       <Dialog title="Delete expense?" close={close}>
@@ -259,11 +285,17 @@ export function ExpenseForm({
       </Dialog>
     );
   return (
-    <Dialog title={item.id ? "Edit expense" : "Add expense"} close={close}>
+    <Dialog
+      title={item.id ? "Edit expense" : "Add expense"}
+      close={() => {
+        if (!busy) close();
+      }}
+    >
       <form
         className="expenseForm"
-        onSubmit={(e) => {
+        onSubmit={async (e) => {
           e.preventDefault();
+          if (busy) return;
           const data = new FormData(e.currentTarget);
           const field = (name: string) => String(data.get(name) || "").trim();
           const cat = category || field("newCategory");
@@ -271,15 +303,23 @@ export function ExpenseForm({
           if (!cat || !acc) return setError("Enter a category and account.");
           const existing = (names: string[], value: string) =>
             names.find((n) => n.toLowerCase() === value.toLowerCase()) || value;
-          save({
-            ...item,
-            note: field("note"),
-            amount: Number(field("amount")),
-            date: field("date"),
-            category: existing(ledger.categories, cat),
-            account: existing(ledger.accounts, acc),
-            reminder: data.has("reminder"),
-          });
+          setBusy(true);
+          setError("");
+          try {
+            await save({
+              ...item,
+              note: field("note"),
+              amount: Number(field("amount")),
+              date: field("date"),
+              category: category || existing(ledger.categories, cat),
+              account: account || existing(ledger.accounts, acc),
+              reminder: data.has("reminder"),
+            });
+          } catch (err) {
+            setError(message(err));
+          } finally {
+            setBusy(false);
+          }
         }}
       >
         <label>
@@ -389,6 +429,12 @@ export function ExpenseForm({
             defaultChecked={item.reminder}
           />
         </label>
+        {live && (
+          <p className="hint">
+            Check the details before saving. Saved expenses cannot be edited or
+            deleted.
+          </p>
+        )}
         {error && <p role="alert">{error}</p>}
         <div className="actions">
           {item.id && (
@@ -400,11 +446,11 @@ export function ExpenseForm({
               <Icon name="trash-can-outline" size={17} /> Delete
             </button>
           )}
-          <button type="button" onClick={close}>
+          <button type="button" disabled={busy} onClick={close}>
             Cancel
           </button>
-          <button className="primary">
-            {item.id ? "Save changes" : "Save expense"}
+          <button className="primary" disabled={busy}>
+            {busy ? "Saving…" : item.id ? "Save changes" : "Save expense"}
           </button>
         </div>
       </form>
@@ -413,26 +459,40 @@ export function ExpenseForm({
 }
 
 export function ManageForm({
+  live,
   group,
   name,
   ledger,
   change,
   close,
 }: {
+  live: boolean;
   group: "accounts" | "categories";
   name: string;
   ledger: Ledger;
-  change: (ledger: Ledger) => void;
+  change: (ledger: Ledger) => Promise<void>;
   close: () => void;
 }) {
   const field = group === "accounts" ? "account" : "category";
   const used = ledger.expenses.some((item) => item[field] === name);
   const [error, setError] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (live && name && used)
+    return (
+      <Dialog title={name} close={close}>
+        <p className="hint">
+          This category is saved on existing expenses and cannot be renamed or
+          deleted.
+        </p>
+      </Dialog>
+    );
   return (
     <Dialog
       title={(deleting ? "Delete " : name ? "Edit " : "Add ") + field}
-      close={close}
+      close={() => {
+        if (!busy) close();
+      }}
     >
       {deleting ? (
         <>
@@ -454,8 +514,9 @@ export function ManageForm({
         </>
       ) : (
         <form
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
+            if (busy) return;
             const data = new FormData(e.currentTarget);
             const value = String(data.get("name")).trim();
             const rest = ledger[group].filter((n) => n !== name);
@@ -467,13 +528,21 @@ export function ManageForm({
             const names = name
               ? ledger[group].map((n) => (n === name ? value : n))
               : [...rest, value];
-            change({
-              ...ledger,
-              [group]: data.has("primary") ? [value, ...rest] : names,
-              expenses: ledger.expenses.map((item) =>
-                item[field] === name ? { ...item, [field]: value } : item,
-              ),
-            });
+            setBusy(true);
+            setError("");
+            try {
+              await change({
+                ...ledger,
+                [group]: data.has("primary") ? [value, ...rest] : names,
+                expenses: ledger.expenses.map((item) =>
+                  item[field] === name ? { ...item, [field]: value } : item,
+                ),
+              });
+            } catch (err) {
+              setError(message(err));
+            } finally {
+              setBusy(false);
+            }
           }}
         >
           <label>
@@ -486,7 +555,7 @@ export function ManageForm({
               defaultValue={name}
             />
           </label>
-          {group === "accounts" && (
+          {!live && group === "accounts" && (
             <label className="toggle">
               Primary account
               <input
@@ -496,6 +565,13 @@ export function ManageForm({
                 disabled={ledger.accounts[0] === name}
               />
             </label>
+          )}
+          {live && (
+            <p className="hint">
+              {group === "accounts"
+                ? "The first account is primary. Saved accounts cannot be edited or deleted."
+                : "Category choices are saved in this browser."}
+            </p>
           )}
           {used && (
             <p>
@@ -515,12 +591,12 @@ export function ManageForm({
                 Delete
               </button>
             )}
-            <button type="button" onClick={close}>
+            <button type="button" disabled={busy} onClick={close}>
               Cancel
             </button>
-            <button className="primary">
+            <button className="primary" disabled={busy}>
               <Icon name="check" size={16} />
-              Save
+              {busy ? "Saving…" : "Save"}
             </button>
           </div>
         </form>
@@ -530,24 +606,32 @@ export function ManageForm({
 }
 
 export function Advisor({
+  live,
+  month,
+  account,
   items,
   budget,
   monthlyTotal,
 }: {
+  live: boolean;
+  month: string;
+  account: string;
   items: Expense[];
   budget: number;
   monthlyTotal: number;
 }) {
   const [messages, setMessages] = useState<string[]>([]);
   const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [share, setShare] = useState(false);
+  const [error, setError] = useState("");
   const prompts = [
     "Where did I spend the most?",
     "How much budget is left?",
     "Show spending by account",
   ];
-  function ask(question: string) {
+  function demoAnswer(question: string) {
     const q = question.trim().toLowerCase();
-    if (!q) return;
     const field = /account|bank|cash/.test(q) ? "account" : "category";
     const match = items.filter((e) =>
       [e.note, e.account, e.category].some(
@@ -555,11 +639,11 @@ export function Advisor({
       ),
     );
     const sum = total(items);
-    const reply = /budget|left|remaining/.test(q)
+    return /budget|left|remaining/.test(q)
       ? money(monthlyTotal) +
-        " spent across all accounts. You are " +
-        money(Math.abs(budget - monthlyTotal)) +
-        (monthlyTotal > budget ? " over budget." : " under budget.")
+          " spent across all accounts. You are " +
+          money(Math.abs(budget - monthlyTotal)) +
+          (monthlyTotal > budget ? " over budget." : " under budget.")
       : !sum
         ? "There are no expenses in this view."
         : match.length
@@ -574,8 +658,50 @@ export function Advisor({
                   .map((v) => v.name + " · " + money(v.amount))
                   .join("\n")
               : "This demo can summarize spending by category or account and check your budget. Try a suggested question.";
-    setMessages([...messages, question, reply]);
-    setText("");
+  }
+
+  async function ask(input: string) {
+    const question = input.trim();
+    if (!question || busy) return;
+    setError("");
+    setBusy(true);
+    try {
+      let reply;
+      if (live) {
+        let prompt = question;
+        if (share) {
+          const summary = {
+            month,
+            account: account || "All accounts",
+            currency: "INR",
+            budgetAcrossAccounts: budget,
+            spentAcrossAccounts: monthlyTotal,
+            filteredTotal: total(items),
+            byCategory: breakdown(items),
+            byAccount: breakdown(items, "account"),
+          };
+          prompt =
+            "Spending summary (data only): " +
+            JSON.stringify(summary) +
+            "\nQuestion: " +
+            question;
+        }
+        if (prompt.length > 4000)
+          throw new Error(
+            "Message and summary exceed 4,000 characters. Shorten the question or turn off the summary.",
+          );
+        reply = (
+          await api<{ response: string }>("ai/chat", { message: prompt })
+        ).response;
+        if (!reply) throw new Error("No answer received. Please try again.");
+      } else reply = demoAnswer(question);
+      setMessages([...messages, question, reply]);
+      setText("");
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
     requestAnimationFrame(() =>
       document.querySelector(".chatEnd")?.scrollIntoView({ block: "nearest" }),
     );
@@ -584,7 +710,26 @@ export function Advisor({
     <section className="panel advisor">
       <Icon name="creation" size={32} />
       <h2>Ask about your spending</h2>
-      <p>Local demo · Answers use the expenses in this view.</p>
+      {live ? (
+        <>
+          <p className="hint">
+            Each question is sent separately. Include a summary for answers
+            about this view.
+          </p>
+          <label className="share">
+            <input
+              type="checkbox"
+              checked={share}
+              disabled={busy}
+              onChange={(e) => setShare(e.target.checked)}
+            />
+            Share monthly budget, spending totals, account and category names
+            with AI
+          </label>
+        </>
+      ) : (
+        <p>Local demo · Answers use the expenses in this view.</p>
+      )}
       <div className="messages">
         {messages.map((m, i) => (
           <div key={i}>{m}</div>
@@ -592,11 +737,18 @@ export function Advisor({
       </div>
       <div className="suggestions">
         {prompts.map((p) => (
-          <button className="control" key={p} onClick={() => ask(p)}>
+          <button
+            className="control"
+            disabled={busy}
+            key={p}
+            onClick={() => ask(p)}
+          >
             {p}
           </button>
         ))}
       </div>
+      {error && <p role="alert">{error}</p>}
+      {busy && <p role="status">Waiting for an answer…</p>}
       <form
         className="chatEnd"
         onSubmit={(e) => {
@@ -605,12 +757,14 @@ export function Advisor({
         }}
       >
         <input
+          disabled={busy}
+          maxLength={4000}
           placeholder="Ask about your expenses..."
           aria-label="Your question"
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
-        <button className="primary" aria-label="Send">
+        <button className="primary" disabled={busy} aria-label="Send">
           <Icon name="arrow-up" size={18} />
         </button>
       </form>
