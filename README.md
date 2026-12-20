@@ -3,7 +3,7 @@
 The Next.js app uses the sibling FastAPI service. Run both servers in separate PowerShell windows from the web project directory.
 
 ```powershell
-Set-Location ..\expenseflow-fastapi-backend
+Set-Location ..\expenseflow-backend
 .\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
@@ -33,18 +33,20 @@ Keep database and JWT secrets in FastAPI. The web handler keeps access and refre
 | POST `/auth/signup`, `/auth/login`, `/auth/logout` | Registration, sign-in, and sign-out under Settings |
 | POST `/auth/refresh` | Automatic session renewal after an expired access token |
 | POST `/auth/forgot-password`, `/auth/reset-password` | Request a reset email and set a new password |
-| GET `/me` | Profile name and email in the sidebar and Settings |
-| GET and POST `/accounts` | Account list, primary indicator, filters and account creation |
-| GET and POST `/expenses` | Activity, expense details, creation, reminders, Overview and Analytics |
+| GET `/me`, PUT `/me/avatar` | Show the profile photo and update it from Settings with a JPEG, PNG or WebP up to 5 MiB. |
+| GET and POST `/accounts`, PATCH and DELETE `/accounts/{id}`, PUT `/accounts/{id}/primary` | Create, rename and delete payment accounts and select the primary account. Deleting an account preserves its expenses. |
+| GET and POST `/expenses`, PATCH and DELETE `/expenses/{id}` | Create, edit and delete expenses, including their reminder flags. |
+| GET and POST `/categories`, DELETE `/categories/{id}` | Choose from shared defaults and custom categories. Deleting a custom category preserves its name on past expenses. |
+| GET `/budgets`, PUT `/budgets/{YYYY-MM}` | Save a monthly budget and use it across Overview, Analytics and Ask AI. |
 | POST `/ai/chat` | Each question is independent. The optional summary includes the month, budget, spending totals, account and category names. It excludes expense notes and individual entries. |
 | DELETE `/me` | No web action for permanent user deletion |
 | GET `/health`, `/health/db` | Operational checks without a web screen |
 
-## Web features without matching endpoints
+## Data and preferences
 
-- Existing expenses and payment accounts are read-only. Editing or deleting expenses, changing a saved reminder flag, renaming or deleting accounts and changing the primary account require additional backend operations.
-- Category names and reminder flags are stored with each expense. There is no separate category catalog, bulk rename, reminder scheduling or notification API. Categories used by saved expenses cannot be changed.
-- Monthly budgets, unused category choices and appearance preferences are local to this browser and signed-in user.
+- Apply the backend migrations through `007_create_monthly_budgets.sql`. Configure avatar storage and AWS permissions in FastAPI for photo uploads.
+- Signed-in budgets use the exact month, then the latest earlier month, then the earliest saved month. The default is ₹20,000. Zero is a valid saved budget.
+- Signed-in budgets and categories come from FastAPI. Previous browser-only preferences are not uploaded. Appearance is still stored in the browser.
 - The app reads all expenses on sign-in and reload so it can show reminders across months. Search, filtering, comparisons, projections, charts and CSV export run locally. FastAPI also supports optional date, month and reminder filters on GET `/expenses`.
 - **Explore local demo** opens the original browser-only ledger. Its edits, reset action and simulated chat stay separate from signed-in data. No demo records are uploaded.
 

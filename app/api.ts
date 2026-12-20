@@ -7,6 +7,9 @@ export type Profile = {
   avatar_url: string | null;
 };
 export type Account = { id: string; name: string; is_primary: boolean };
+export type Category = { id: string; name: string; is_default: boolean };
+export type Budget = { month_key: string; amount: number };
+type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 type ExpenseRow = {
   id: string;
   account_id: string | null;
@@ -22,8 +25,7 @@ export function expenseFromRow(row: ExpenseRow, accounts: Account[]): Expense {
     id: row.id,
     amount: Number(row.amount),
     category: row.category,
-    account:
-      accounts.find((a) => a.id === row.account_id)?.name ?? "Unassigned",
+    account: accounts.find((a) => a.id === row.account_id)?.name ?? "",
     note: row.note ?? "",
     date: row.spent_on,
     reminder: row.is_reminder,
@@ -37,18 +39,23 @@ export function message(error: unknown) {
 }
 
 let session = "";
-function request(path: string, body?: object) {
+function request(
+  path: string,
+  body?: object,
+  method: Method = body ? "POST" : "GET",
+) {
+  const image = body instanceof Blob;
   return fetch("/api/" + path, {
-    method: body ? "POST" : "GET",
+    method,
     headers: {
       "x-expenseflow": "web",
       ...(session &&
         (!path.startsWith("auth/") ||
           path === "auth/refresh" ||
           path === "auth/logout") && { "x-session": session }),
-      ...(body && { "Content-Type": "application/json" }),
+      ...(body && { "Content-Type": image ? body.type : "application/json" }),
     },
-    body: body ? JSON.stringify(body) : undefined,
+    body: image ? body : JSON.stringify(body),
     cache: "no-store",
   });
 }
@@ -74,12 +81,18 @@ function refresh() {
 
 export class SignedOut extends Error {}
 
-export async function api<T>(path: string, body?: object): Promise<T> {
-  let response = await request(path, body);
+export async function api<T>(
+  path: string,
+  body?: object,
+  method?: Method,
+): Promise<T> {
+  let response = await request(path, body, method);
   if (response.status === 401 && !path.startsWith("auth/")) {
     if (!response.headers.has("x-signed-out")) {
       const renewed = await refresh();
-      response = renewed.ok ? await request(path, body) : renewed.clone();
+      response = renewed.ok
+        ? await request(path, body, method)
+        : renewed.clone();
     }
     if (response.status === 401) {
       session = "";
@@ -103,27 +116,38 @@ export async function api<T>(path: string, body?: object): Promise<T> {
 
 export async function loadData() {
   const profile = await api<Profile>("me");
-  const [accounts, rows] = await Promise.all([
+  const [accounts, rows, categories, budgets] = await Promise.all([
     api<Account[]>("accounts"),
     api<ExpenseRow[]>("expenses"),
+    api<Category[]>("categories"),
+    api<Budget[]>("budgets"),
   ]);
   return {
     profile,
     accounts,
+    categories,
+    budgets: Object.fromEntries<number>(
+      budgets.map((b) => [b.month_key, b.amount]),
+    ),
     expenses: rows.map((row) => expenseFromRow(row, accounts)),
   };
 }
 
 export type LiveData = Awaited<ReturnType<typeof loadData>>;
 
-export async function postExpense(item: Expense, account: Account) {
-  const row = await api<ExpenseRow>("expenses", {
-    account_id: account.id,
-    amount: item.amount.toFixed(2),
-    category: item.category,
-    spent_on: item.date,
-    note: item.note || null,
-    is_reminder: item.reminder,
-  });
-  return expenseFromRow(row, [account]);
+export async function saveExpense(item: Expense, account?: Account) {
+  const path = item.id ? "expenses/" + item.id : "expenses";
+  const row = await api<ExpenseRow>(
+    path,
+    {
+      account_id: account?.id,
+      amount: item.amount.toFixed(2),
+      category: item.category,
+      spent_on: item.date,
+      note: item.note || null,
+      is_reminder: item.reminder,
+    },
+    item.id ? "PATCH" : "POST",
+  );
+  return expenseFromRow(row, account ? [account] : []);
 }

@@ -32,6 +32,11 @@ export function shiftMonth(month: string, offset: number) {
   d.setMonth(d.getMonth() + offset);
   return dateKey(d).slice(0, 7);
 }
+export function monthlyBudget(budgets: Record<string, number>, month: string) {
+  const months = Object.keys(budgets).sort();
+  const saved = months.filter((key) => key <= month).pop() ?? months[0];
+  return saved ? budgets[saved] : 20000;
+}
 export const money = (amount: number) =>
   "₹" + amount.toLocaleString("en-IN", { maximumFractionDigits: 2 });
 export const total = (items: { amount: number }[]) =>
@@ -42,7 +47,7 @@ export function breakdown(
 ) {
   return Array.from(new Set(items.map((item) => item[field])))
     .map((name) => ({
-      name,
+      name: name || "Unassigned",
       amount: total(items.filter((item) => item[field] === name)),
     }))
     .sort((a, b) => b.amount - a.amount);
@@ -147,7 +152,7 @@ export function exportCsv(expenses: Expense[], month: string) {
         e.date,
         quote(e.note),
         quote(e.category),
-        quote(e.account),
+        quote(e.account || "Unassigned"),
         e.amount,
         e.reminder,
       ].join(","),

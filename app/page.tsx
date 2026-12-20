@@ -1,12 +1,24 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
+import Image from "next/image";
 import { Session } from "./session";
-import { api, message, postExpense, type Account, type LiveData } from "./api";
+import {
+  api,
+  message,
+  saveExpense,
+  type Account,
+  type Budget,
+  type Category,
+  type LiveData,
+} from "./api";
 import { Icon } from "./icons";
 import { CategoryChart, Summary, TrendChart } from "./charts";
 import {
   Advisor,
+  AvatarUpload,
+  BudgetForm,
+  type ManageAction,
   CategoryIcon,
   Dialog,
   ExpenseForm,
@@ -17,7 +29,7 @@ import {
 import {
   dateKey,
   demoLedger,
-  defaultCategories,
+  monthlyBudget,
   daysIn,
   shiftMonth,
   total,
@@ -61,7 +73,11 @@ export default function Home() {
     () => false,
   );
   return mounted ? (
-    <Session>{(data, exit) => <Workspace data={data} exit={exit} />}</Session>
+    <Session>
+      {(data, exit, reload) => (
+        <Workspace data={data} exit={exit} reload={reload} />
+      )}
+    </Session>
   ) : (
     <div className="loading" aria-label="Loading ExpenseFlow" />
   );
@@ -70,9 +86,11 @@ export default function Home() {
 function Workspace({
   data,
   exit,
+  reload,
 }: {
   data: LiveData | null;
   exit: () => void;
+  reload: () => void;
 }) {
   const [today] = useState(() => dateKey(new Date()));
   const storageKey = data
@@ -88,28 +106,36 @@ function Workspace({
     }
     const ledger: Ledger = data
       ? {
-          accounts: data.accounts.map((a) => a.name),
-          expenses: data.expenses,
-          categories: [
-            ...new Set<string>([
-              ...(saved?.categories ?? defaultCategories),
-              ...data.expenses.map((e) => e.category),
-            ]),
-          ],
-          budgets: saved?.budgets ?? {},
+          expenses: [],
+          accounts: [],
+          categories: [],
+          budgets: {},
           theme: saved?.theme ?? "System",
         }
       : (saved ?? demoLedger(today));
-    return { ledger, issue };
+    return { ledger, issue, preferences: saved };
   });
-  const [ledger, setLedger] = useState(initial.ledger);
-  const [sources, setSources] = useState<Account[]>(data?.accounts ?? []);
+  const [local, setLocal] = useState(initial.ledger);
+  const [live, setLive] = useState(data);
+  const ledger: Ledger = live
+    ? {
+        expenses: live.expenses,
+        budgets: live.budgets,
+        accounts: live.accounts.map((a) => a.name),
+        categories: live.categories.map((c) => c.name),
+        theme: local.theme,
+      }
+    : local;
+  const defaultNames = new Set(
+    live?.categories.filter((c) => c.is_default).map((c) => c.name),
+  );
+  const [avatar, setAvatar] = useState(data?.profile.avatar_url);
   const [issue, setIssue] = useState(initial.issue);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState("");
   const displayName = data?.profile.name || data?.profile.email || "Demo";
-  const primary = data
-    ? sources.find((a) => a.is_primary)?.name
+  const primary = live
+    ? live.accounts.find((a) => a.is_primary)?.name
     : ledger.accounts[0];
   async function signOut() {
     setSigningOut(true);
@@ -123,12 +149,13 @@ function Workspace({
   }
 
   function update(next: Ledger) {
-    setLedger(next);
-    const { budgets, categories, theme } = next;
+    setLocal(next);
     try {
       localStorage.setItem(
         storageKey,
-        JSON.stringify(data ? { budgets, categories, theme } : next),
+        JSON.stringify(
+          data ? { ...initial.preferences, theme: next.theme } : next,
+        ),
       );
       setIssue(false);
     } catch {
@@ -163,7 +190,9 @@ function Workspace({
         .toLowerCase()
         .includes(query.trim().toLowerCase()),
   );
-  const budget = budgets[month] ?? 50000;
+  const budget = live
+    ? monthlyBudget(budgets, month)
+    : (budgets[month] ?? 50000);
   const spent = total(current);
   const monthlyTotal = total(sorted.filter((e) => e.date.startsWith(month)));
   const daily =
@@ -216,7 +245,8 @@ function Workspace({
     setDrawer(false);
     setEntry({
       id: "",
-      category: category || categories[0],
+      category:
+        (categories.includes(category) && category) || categories[0] || "",
       date: !inLedger || today.startsWith(month) ? today : month + "-01",
       amount: 0,
       account: account || primary || accounts[0] || "",
@@ -224,36 +254,101 @@ function Workspace({
       reminder: page === "Reminders",
     });
   }
+  function updateLive(change: (current: LiveData) => LiveData) {
+    setLive((current) => current && change(current));
+  }
   async function createAccount(name: string) {
     const created = await api<Account>("accounts", { name });
-    setSources((prev) => [...prev, created]);
-    // Keep this successful write even if the following expense request fails.
-    setLedger((prev) => ({
-      ...prev,
-      accounts: [...prev.accounts, created.name],
+    updateLive((current) => ({
+      ...current,
+      accounts: [...current.accounts, created].sort(
+        (a, b) =>
+          Number(b.is_primary) - Number(a.is_primary) ||
+          a.name.localeCompare(b.name),
+      ),
     }));
     return created;
   }
+  async function createCategory(name: string) {
+    const created = await api<Category>("categories", { name });
+    updateLive((current) => ({
+      ...current,
+      categories: [...current.categories, created].sort(
+        (a, b) =>
+          Number(b.is_default) - Number(a.is_default) ||
+          a.name.localeCompare(b.name),
+      ),
+    }));
+  }
+  async function changeManaged(action: ManageAction) {
+    const name = manage ?? "";
+    if (live) {
+      if (action.type === "save" && !name) {
+        if (group === "accounts") await createAccount(action.value);
+        else await createCategory(action.value);
+      } else {
+        const record = live[group].find((r) => r.name === name);
+        if (!record) throw new Error("This item is no longer available.");
+        const path = group + "/" + record.id;
+        if (action.type === "delete") await api(path, undefined, "DELETE");
+        else if (action.type === "primary")
+          await api(path + "/primary", undefined, "PUT");
+        else if (action.type === "save")
+          await api(path, { name: action.value }, "PATCH");
+        // FastAPI chooses the replacement primary and updates linked expenses.
+        reload();
+        return;
+      }
+    } else {
+      const field = group === "accounts" ? "account" : "category";
+      const rest = ledger[group].filter((n) => n !== name);
+      if (action.type === "save") {
+        const value = action.value;
+        const names = name
+          ? ledger[group].map((n) => (n === name ? value : n))
+          : [...rest, value];
+        update({
+          ...ledger,
+          [group]: action.primary ? [value, ...rest] : names,
+          expenses: ledger.expenses.map((e) =>
+            e[field] === name ? { ...e, [field]: value } : e,
+          ),
+        });
+      } else update({ ...ledger, [group]: rest });
+    }
+    setManage(null);
+    setAccount("");
+    setToast("Changes saved");
+  }
 
   async function save(item: Expense) {
-    let saved: Expense;
-    if (data) {
-      const source =
-        sources.find((a) => a.name === item.account) ??
-        (await createAccount(item.account));
-      saved = await postExpense(item, source);
+    if (live) {
+      if (
+        !categories.includes(item.category) &&
+        item.category !== entry?.category
+      )
+        await createCategory(item.category);
+      const source = item.account
+        ? (live.accounts.find((a) => a.name === item.account) ??
+          (await createAccount(item.account)))
+        : undefined;
+      const saved = await saveExpense(item, source);
+      updateLive((current) => ({
+        ...current,
+        expenses: [saved, ...current.expenses.filter((e) => e.id !== saved.id)],
+      }));
     } else {
-      saved = {
+      const saved = {
         ...item,
         id: item.id || crypto.getRandomValues(new Uint32Array(4)).join("-"),
       };
+      update({
+        ...ledger,
+        expenses: [saved, ...expenses.filter((e) => e.id !== saved.id)],
+        categories: Array.from(new Set([...categories, saved.category])),
+        accounts: Array.from(new Set([...accounts, saved.account])),
+      });
     }
-    update({
-      ...ledger,
-      expenses: [saved, ...expenses.filter((e) => e.id !== saved.id)],
-      categories: Array.from(new Set([...categories, saved.category])),
-      accounts: Array.from(new Set([...accounts, saved.account])),
-    });
     setEntry(null);
     setMonth(item.date.slice(0, 7));
     if (account !== item.account) setAccount("");
@@ -316,7 +411,19 @@ function Workspace({
           {menu("Settings")}
           <button className="profile" onClick={() => go("Settings")}>
             <span className="avatar">
-              {displayName.slice(0, 2).toUpperCase()}
+              {avatar ? (
+                <Image
+                  src={avatar}
+                  alt=""
+                  width={38}
+                  height={38}
+                  unoptimized
+                  onError={() => setAvatar(null)}
+                  style={{ borderRadius: "50%", objectFit: "cover" }}
+                />
+              ) : (
+                displayName.slice(0, 2).toUpperCase()
+              )}
             </span>
             <span>
               {displayName}
@@ -478,7 +585,9 @@ function Workspace({
                   onChange={(e) => setCategory(e.target.value)}
                 >
                   <option value="">All categories</option>
-                  {categories.map((n) => (
+                  {Array.from(
+                    new Set([...categories, ...current.map((e) => e.category)]),
+                  ).map((n) => (
                     <option key={n}>{n}</option>
                   ))}
                 </select>
@@ -518,19 +627,10 @@ function Workspace({
         {(page === "Accounts" || page === "Categories") && (
           <section className="panel rows">
             <h2>Manage {group}</h2>
-            {data && (
-              <p className="hint">
-                {group === "accounts"
-                  ? accounts.length
-                    ? "The first account you add is primary. Accounts are read-only once created."
-                    : "Add your first account to start tracking expenses."
-                  : "Category choices are saved in this browser. Categories used on expenses are read-only."}
-              </p>
-            )}
             {ledger[group].map((name) => (
               <button
                 key={name}
-                disabled={!!data && group === "accounts"}
+                disabled={group === "categories" && defaultNames.has(name)}
                 onClick={() => setManage(name)}
               >
                 {group === "accounts" ? (
@@ -545,7 +645,9 @@ function Workspace({
                 {group === "accounts" && primary === name && (
                   <small>Primary</small>
                 )}
-                {(!data || group !== "accounts") && (
+                {group === "categories" && defaultNames.has(name) ? (
+                  <small>Default</small>
+                ) : (
                   <Icon name="chevron-right" size={17} />
                 )}
               </button>
@@ -566,7 +668,17 @@ function Workspace({
         {page === "Settings" && (
           <section className="panel rows">
             <h2>{data ? displayName : "Local demo"}</h2>
-            {data && <p className="hint">{data.profile.email}</p>}
+            {data && (
+              <>
+                <p className="hint">{data.profile.email}</p>
+                <AvatarUpload
+                  saved={(url) => {
+                    setAvatar(url);
+                    setToast("Profile photo updated");
+                  }}
+                />
+              </>
+            )}
             <div className="appearance">
               <Icon name="palette-outline" size={20} /> Appearance
               <div className="themeSwitch" role="group" aria-label="Appearance">
@@ -605,10 +717,7 @@ function Workspace({
             </button>
             {signOutError && <p role="alert">{signOutError}</p>}
             {data ? (
-              <p className="hint">
-                Budgets, category choices and appearance are saved in this
-                browser. Reminder flags are saved with expenses.
-              </p>
+              <p className="hint">Appearance is saved in this browser.</p>
             ) : (
               <>
                 <button className="delete" onClick={() => setReset(true)}>
@@ -632,64 +741,57 @@ function Workspace({
           ledger={ledger}
           save={save}
           close={() => setEntry(null)}
-          remove={() => {
-            update({
-              ...ledger,
-              expenses: expenses.filter((e) => e.id !== entry.id),
-            });
+          remove={async () => {
+            if (live) {
+              await api("expenses/" + entry.id, undefined, "DELETE");
+              updateLive((current) => ({
+                ...current,
+                expenses: current.expenses.filter((e) => e.id !== entry.id),
+              }));
+            } else
+              update({
+                ...ledger,
+                expenses: expenses.filter((e) => e.id !== entry.id),
+              });
             setEntry(null);
             setToast("Expense deleted");
           }}
         />
       )}
       {budgetOpen && (
-        <Dialog title="Monthly budget" close={() => setBudgetOpen(false)}>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              update({
-                ...ledger,
+        <BudgetForm
+          live={!!live}
+          budget={budget}
+          close={() => setBudgetOpen(false)}
+          save={async (amount) => {
+            if (live) {
+              const saved = await api<Budget>(
+                "budgets/" + month,
+                { amount },
+                "PUT",
+              );
+              updateLive((current) => ({
+                ...current,
                 budgets: {
-                  ...budgets,
-                  [month]: Number(new FormData(e.currentTarget).get("amount")),
+                  ...current.budgets,
+                  [saved.month_key]: saved.amount,
                 },
-              });
-              setBudgetOpen(false);
-              setToast("Budget updated");
-            }}
-          >
-            <label>
-              Budget across all accounts (INR){data && " · This browser only"}
-              <input
-                autoFocus
-                required
-                type="number"
-                name="amount"
-                min="1"
-                step="0.01"
-                max="999999999"
-                defaultValue={budget}
-              />
-            </label>
-            <button className="primary">Save budget</button>
-          </form>
-        </Dialog>
+              }));
+            } else
+              update({ ...ledger, budgets: { ...budgets, [month]: amount } });
+            setBudgetOpen(false);
+            setToast("Budget updated");
+          }}
+        />
       )}
       {manage !== null && (
         <ManageForm
-          live={!!data}
+          live={!!live}
           group={group}
           ledger={ledger}
           name={manage}
           close={() => setManage(null)}
-          change={async (next) => {
-            if (data && group === "accounts") {
-              await createAccount(next.accounts[next.accounts.length - 1]);
-            } else update(next);
-            setManage(null);
-            setAccount("");
-            setToast("Changes saved");
-          }}
+          change={changeManaged}
         />
       )}
       {!data && reset && (

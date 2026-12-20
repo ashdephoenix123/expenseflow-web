@@ -8,12 +8,24 @@ const allowed = new Set([
   "POST auth/forgot-password",
   "POST auth/reset-password",
   "GET me",
+  "PUT me/avatar",
   "GET accounts",
   "POST accounts",
+  "GET categories",
+  "POST categories",
+  "GET budgets",
   "GET expenses",
   "POST expenses",
   "POST ai/chat",
 ]);
+
+const id = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
+const resourceRoutes = [
+  new RegExp(`^(PATCH|DELETE) (accounts|expenses)/${id}$`),
+  new RegExp(`^PUT accounts/${id}/primary$`),
+  new RegExp(`^DELETE categories/${id}$`),
+  /^PUT budgets\/\d{4}-(?:0[1-9]|1[0-2])$/,
+];
 
 const accessKey = "ef_access";
 const refreshKey = "ef_refresh";
@@ -43,7 +55,11 @@ async function handle(
 ) {
   const path = (await context.params).path.join("/");
   const method = req.method;
-  if (!allowed.has(method + " " + path))
+  const route = method + " " + path;
+  if (
+    !allowed.has(route) &&
+    !resourceRoutes.some((pattern) => pattern.test(route))
+  )
     return failure(404, "Unknown endpoint.");
   // Require a same-origin script. Cross-origin HTML forms cannot set this header.
   if (
@@ -80,18 +96,26 @@ async function handle(
   const base = (
     process.env.EXPENSEFLOW_API_URL || "http://127.0.0.1:8000"
   ).replace(/\/+$/, "");
-  const body =
-    rotating || logout
-      ? JSON.stringify({ refresh_token: refresh })
-      : method === "POST"
-        ? await req.text()
-        : undefined;
+  const avatar = path === "me/avatar";
+  const contentType = avatar
+    ? req.headers.get("content-type") || ""
+    : "application/json";
+  if (
+    avatar &&
+    !["image/jpeg", "image/png", "image/webp"].includes(contentType)
+  )
+    return failure(415, "Choose a JPEG, PNG or WebP image.");
   try {
+    const body =
+      rotating || logout
+        ? JSON.stringify({ refresh_token: refresh })
+        : req.body;
     const upstream = await fetch(base + "/" + path, {
       method,
       body,
+      ...(body instanceof ReadableStream && { duplex: "half" }),
       headers: {
-        "Content-Type": "application/json",
+        "Content-Type": contentType,
         ...(protectedRoute && { Authorization: "Bearer " + access }),
       },
       cache: "no-store",
@@ -143,4 +167,10 @@ async function handle(
   }
 }
 
-export { handle as GET, handle as POST };
+export {
+  handle as GET,
+  handle as POST,
+  handle as PATCH,
+  handle as PUT,
+  handle as DELETE,
+};

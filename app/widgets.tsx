@@ -208,7 +208,7 @@ export function ExpenseList({
                   <span>
                     {item.note || item.category}
                     <small>
-                      {displayDate} · {item.account}
+                      {displayDate} · {item.account || "Unassigned"}
                     </small>
                   </span>
                   {item.reminder && <Icon name="bell" size={13} />}
@@ -216,7 +216,7 @@ export function ExpenseList({
                 <span>{item.category}</span>
                 <span>
                   <Icon name={accountIcon(item.account)} size={16} />
-                  {item.account}
+                  {item.account || "Unassigned"}
                 </span>
                 <span>{displayDate}</span>
                 <b>{money(item.amount)}</b>
@@ -228,6 +228,24 @@ export function ExpenseList({
       )}
     </section>
   );
+}
+
+function useSubmission() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function submit(action: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { busy, error, submit };
 }
 
 export function ExpenseForm({
@@ -242,43 +260,33 @@ export function ExpenseForm({
   item: Expense;
   ledger: Ledger;
   save: (item: Expense) => Promise<void>;
-  remove: () => void;
+  remove: () => Promise<void>;
   close: () => void;
 }) {
   const [confirm, setConfirm] = useState(false);
   const [category, setCategory] = useState(item.category);
-  const [account, setAccount] = useState(item.account);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  if (live && item.id)
-    return (
-      <Dialog title="Expense details" close={close}>
-        <h2>{money(item.amount)}</h2>
-        <dl className="details">
-          <dt>Description</dt>
-          <dd>{item.note || "—"}</dd>
-          <dt>Category</dt>
-          <dd>{item.category}</dd>
-          <dt>Account</dt>
-          <dd>{item.account}</dd>
-          <dt>Posting date</dt>
-          <dd>{item.date}</dd>
-          <dt>Reminder</dt>
-          <dd>{item.reminder ? "Yes" : "No"}</dd>
-        </dl>
-        <p className="hint">Saved expenses are read-only.</p>
-      </Dialog>
-    );
+  // null preserves the missing account on an existing expense.
+  const [account, setAccount] = useState<string | null>(
+    live && item.id && !item.account ? null : item.account,
+  );
+  const { busy, error, submit } = useSubmission();
   if (confirm)
     return (
-      <Dialog title="Delete expense?" close={close}>
+      <Dialog title="Delete expense?" close={() => !busy && close()}>
         <p>
           Remove {item.note || item.category} ({money(item.amount)}) from your
           expenses?
         </p>
+        {error && <p role="alert">{error}</p>}
         <div className="actions">
-          <button onClick={() => setConfirm(false)}>Cancel</button>
-          <button className="primary danger" onClick={remove}>
+          <button disabled={busy} onClick={() => setConfirm(false)}>
+            Cancel
+          </button>
+          <button
+            className="primary danger"
+            disabled={busy}
+            onClick={() => submit(remove)}
+          >
             Delete expense
           </button>
         </div>
@@ -300,12 +308,11 @@ export function ExpenseForm({
           const field = (name: string) => String(data.get(name) || "").trim();
           const cat = category || field("newCategory");
           const acc = account || field("newAccount");
-          if (!cat || !acc) return setError("Enter a category and account.");
           const existing = (names: string[], value: string) =>
             names.find((n) => n.toLowerCase() === value.toLowerCase()) || value;
-          setBusy(true);
-          setError("");
-          try {
+          await submit(async () => {
+            if (!cat || (account !== null && !acc))
+              throw new Error("Enter a category and account.");
             await save({
               ...item,
               note: field("note"),
@@ -315,11 +322,7 @@ export function ExpenseForm({
               account: account || existing(ledger.accounts, acc),
               reminder: data.has("reminder"),
             });
-          } catch (err) {
-            setError(message(err));
-          } finally {
-            setBusy(false);
-          }
+          });
         }}
       >
         <label>
@@ -331,7 +334,7 @@ export function ExpenseForm({
               autoFocus
               type="number"
               min="0.01"
-              max="999999999"
+              max={live ? "9999999999.99" : "999999999"}
               step="0.01"
               required
               defaultValue={item.amount || ""}
@@ -345,7 +348,7 @@ export function ExpenseForm({
             name="note"
             defaultValue={item.note}
             placeholder="e.g. Dinner with friends"
-            maxLength={90}
+            maxLength={live ? undefined : 90}
           />
         </label>
         <div className="paired">
@@ -358,6 +361,10 @@ export function ExpenseForm({
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
               >
+                {item.category &&
+                  !ledger.categories.includes(item.category) && (
+                    <option>{item.category}</option>
+                  )}
                 {ledger.categories.map((n) => (
                   <option key={n}>{n}</option>
                 ))}
@@ -381,11 +388,28 @@ export function ExpenseForm({
               />
               <select
                 aria-label="Source account"
-                value={account}
-                onChange={(e) => setAccount(e.target.value)}
+                value={
+                  account === null
+                    ? "unassigned"
+                    : account
+                      ? "name:" + account
+                      : ""
+                }
+                onChange={(e) =>
+                  setAccount(
+                    e.target.value === "unassigned"
+                      ? null
+                      : e.target.value.slice(5),
+                  )
+                }
               >
+                {live && item.id && !item.account && (
+                  <option value="unassigned">Unassigned</option>
+                )}
                 {ledger.accounts.map((n) => (
-                  <option key={n}>{n}</option>
+                  <option key={n} value={"name:" + n}>
+                    {n}
+                  </option>
                 ))}
                 <option value="">+ New account</option>
               </select>
@@ -399,7 +423,7 @@ export function ExpenseForm({
             <input name="newCategory" maxLength={28} required />
           </label>
         )}
-        {!account && (
+        {account === "" && (
           <label>
             New account
             <input name="newAccount" maxLength={28} required />
@@ -429,18 +453,13 @@ export function ExpenseForm({
             defaultChecked={item.reminder}
           />
         </label>
-        {live && (
-          <p className="hint">
-            Check the details before saving. Saved expenses cannot be edited or
-            deleted.
-          </p>
-        )}
         {error && <p role="alert">{error}</p>}
         <div className="actions">
           {item.id && (
             <button
               className="delete"
               type="button"
+              disabled={busy}
               onClick={() => setConfirm(true)}
             >
               <Icon name="trash-can-outline" size={17} /> Delete
@@ -458,6 +477,10 @@ export function ExpenseForm({
   );
 }
 
+export type ManageAction =
+  | { type: "save"; value: string; primary: boolean }
+  | { type: "primary" | "delete" };
+
 export function ManageForm({
   live,
   group,
@@ -470,43 +493,37 @@ export function ManageForm({
   group: "accounts" | "categories";
   name: string;
   ledger: Ledger;
-  change: (ledger: Ledger) => Promise<void>;
+  change: (action: ManageAction) => Promise<void>;
   close: () => void;
 }) {
   const field = group === "accounts" ? "account" : "category";
   const used = ledger.expenses.some((item) => item[field] === name);
-  const [error, setError] = useState("");
   const [deleting, setDeleting] = useState(false);
-  const [busy, setBusy] = useState(false);
-  if (live && name && used)
-    return (
-      <Dialog title={name} close={close}>
-        <p className="hint">
-          This category is saved on existing expenses and cannot be renamed or
-          deleted.
-        </p>
-      </Dialog>
-    );
+  const { busy, error, submit } = useSubmission();
+  const canSave = !(live && name && group === "categories");
   return (
     <Dialog
-      title={(deleting ? "Delete " : name ? "Edit " : "Add ") + field}
-      close={() => {
-        if (!busy) close();
-      }}
+      title={deleting ? "Delete " + field + "?" : name || "Add " + field}
+      close={() => !busy && close()}
     >
       {deleting ? (
         <>
-          <p>Remove {name}?</p>
+          <p>
+            Remove {name}?
+            {live &&
+              used &&
+              (group === "accounts"
+                ? " Its expenses will be kept with the account unassigned."
+                : " Existing expenses will keep this category name.")}
+          </p>
           <div className="actions">
-            <button onClick={close}>Cancel</button>
+            <button disabled={busy} onClick={() => setDeleting(false)}>
+              Cancel
+            </button>
             <button
+              disabled={busy}
               className="primary danger"
-              onClick={() =>
-                change({
-                  ...ledger,
-                  [group]: ledger[group].filter((n) => n !== name),
-                })
-              }
+              onClick={() => submit(() => change({ type: "delete" }))}
             >
               Delete
             </button>
@@ -514,47 +531,50 @@ export function ManageForm({
         </>
       ) : (
         <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (busy) return;
-            const data = new FormData(e.currentTarget);
-            const value = String(data.get("name")).trim();
-            const rest = ledger[group].filter((n) => n !== name);
-            if (
-              !value ||
-              rest.some((n) => n.toLowerCase() === value.toLowerCase())
-            )
-              return setError("Choose a unique name.");
-            const names = name
-              ? ledger[group].map((n) => (n === name ? value : n))
-              : [...rest, value];
-            setBusy(true);
-            setError("");
-            try {
+          onSubmit={(event) => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            const value = String(form.get("name") ?? "").trim();
+            void submit(async () => {
+              if (
+                !value ||
+                ledger[group].some(
+                  (n) => n !== name && n.toLowerCase() === value.toLowerCase(),
+                )
+              )
+                throw new Error("Choose a unique name.");
               await change({
-                ...ledger,
-                [group]: data.has("primary") ? [value, ...rest] : names,
-                expenses: ledger.expenses.map((item) =>
-                  item[field] === name ? { ...item, [field]: value } : item,
-                ),
+                type: "save",
+                value,
+                primary: form.has("primary"),
               });
-            } catch (err) {
-              setError(message(err));
-            } finally {
-              setBusy(false);
-            }
+            });
           }}
         >
-          <label>
-            Name
-            <input
-              autoFocus
-              required
-              name="name"
-              maxLength={28}
-              defaultValue={name}
-            />
-          </label>
+          {canSave && (
+            <label>
+              Name
+              <input
+                autoFocus
+                required
+                name="name"
+                maxLength={live ? undefined : 28}
+                defaultValue={name}
+              />
+            </label>
+          )}
+          {live &&
+            name &&
+            group === "accounts" &&
+            ledger.accounts[0] !== name && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => submit(() => change({ type: "primary" }))}
+              >
+                Set as primary
+              </button>
+            )}
           {!live && group === "accounts" && (
             <label className="toggle">
               Primary account
@@ -566,42 +586,114 @@ export function ManageForm({
               />
             </label>
           )}
-          {live && (
-            <p className="hint">
-              {group === "accounts"
-                ? "The first account is primary. Saved accounts cannot be edited or deleted."
-                : "Category choices are saved in this browser."}
-            </p>
+          {!live && used && (
+            <p>Move expenses to another {field} before deleting this one.</p>
           )}
-          {used && (
-            <p>
-              This {field} is linked to expenses. You can rename it or move its
-              expenses before deleting it.
-            </p>
-          )}
-          {error && <p role="alert">{error}</p>}
           <div className="actions">
-            {name && !used && ledger[group].length > 1 && (
+            {name && (live || (!used && ledger[group].length > 1)) && (
               <button
                 type="button"
+                disabled={busy}
                 className="delete"
                 onClick={() => setDeleting(true)}
               >
-                <Icon name="delete-outline" size={19} />
-                Delete
+                <Icon name="delete-outline" size={19} /> Delete
               </button>
             )}
             <button type="button" disabled={busy} onClick={close}>
               Cancel
             </button>
-            <button className="primary" disabled={busy}>
-              <Icon name="check" size={16} />
-              {busy ? "Saving…" : "Save"}
-            </button>
+            {canSave && (
+              <button className="primary" disabled={busy}>
+                {busy ? "Saving..." : "Save"}
+              </button>
+            )}
           </div>
         </form>
       )}
+      {error && <p role="alert">{error}</p>}
     </Dialog>
+  );
+}
+
+export function BudgetForm({
+  budget,
+  live,
+  save,
+  close,
+}: {
+  budget: number;
+  live: boolean;
+  save: (amount: number) => Promise<void>;
+  close: () => void;
+}) {
+  const { busy, error, submit } = useSubmission();
+  return (
+    <Dialog title="Monthly budget" close={() => !busy && close()}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          const amount = Number(
+            new FormData(event.currentTarget).get("amount"),
+          );
+          void submit(() => save(amount));
+        }}
+      >
+        <label>
+          Budget across all accounts (INR)
+          <input
+            autoFocus
+            required
+            type="number"
+            name="amount"
+            min={live ? 0 : 1}
+            step="0.01"
+            max={live ? "9999999999.99" : "999999999"}
+            defaultValue={budget}
+          />
+        </label>
+        {error && <p role="alert">{error}</p>}
+        <button className="primary" disabled={busy}>
+          {busy ? "Saving..." : "Save budget"}
+        </button>
+      </form>
+    </Dialog>
+  );
+}
+
+export function AvatarUpload({ saved }: { saved: (url: string) => void }) {
+  const { busy, error, submit } = useSubmission();
+  return (
+    <div className="appearance">
+      <label>
+        {busy ? "Uploading photo..." : "Change profile photo"}
+        <input
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          disabled={busy}
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (!file) return;
+            void submit(async () => {
+              if (
+                !["image/jpeg", "image/png", "image/webp"].includes(file.type)
+              )
+                throw new Error("Choose a JPEG, PNG or WebP image.");
+              if (file.size > 5 * 1024 * 1024)
+                throw new Error("Choose an image of 5 MiB or smaller.");
+              const result = await api<{ avatar_url: string }>(
+                "me/avatar",
+                file,
+                "PUT",
+              );
+              saved(result.avatar_url);
+            });
+          }}
+        />
+      </label>
+      {error && <p role="alert">{error}</p>}
+    </div>
   );
 }
 

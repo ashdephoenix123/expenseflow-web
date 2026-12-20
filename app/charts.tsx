@@ -20,7 +20,7 @@ export function Summary({
   monthlyTotal: number;
 }) {
   const [visible, setVisible] = useState(true);
-  const used = Math.round((monthlyTotal / budget) * 100);
+  const used = budget > 0 ? Math.round((monthlyTotal / budget) * 100) : 0;
   const change = previous ? Math.round((spent / previous - 1) * 100) : 0;
   const over = monthlyTotal > budget;
   return (
@@ -67,10 +67,14 @@ export function Summary({
                 <Icon name="pencil-outline" size={14} />
               </button>
             </span>
-            <b>{visible && used + "% used"}</b>
+            <b>{visible && budget > 0 && used + "% used"}</b>
           </div>
           <div className={over ? "progress over" : "progress"}>
-            <div style={{ width: visible ? Math.min(100, used) + "%" : "0" }} />
+            <div
+              style={{
+                width: visible ? (over ? 100 : Math.min(100, used)) + "%" : "0",
+              }}
+            />
           </div>
           <small>
             {visible && (

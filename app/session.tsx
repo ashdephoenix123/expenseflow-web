@@ -174,7 +174,11 @@ function SignIn({
 export function Session({
   children,
 }: {
-  children: (data: LiveData | null, exit: () => void) => ReactNode;
+  children: (
+    data: LiveData | null,
+    exit: () => void,
+    reload: () => void,
+  ) => ReactNode;
 }) {
   const [token, setToken] = useState(
     () => new URLSearchParams(location.search).get("token") || "",
@@ -230,5 +234,7 @@ export function Session({
         signedIn={() => setState("loading")}
       />
     );
-  return children(state === "demo" ? null : state, exit);
+  return children(state === "demo" ? null : state, exit, () =>
+    setState("loading"),
+  );
 }
